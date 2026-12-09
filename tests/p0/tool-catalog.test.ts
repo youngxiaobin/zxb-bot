@@ -66,7 +66,7 @@ test("catalog is a projection of the tools bound to the live model", () => {
 
   const liveSource = fs.readFileSync("packages/runtime/src/live.ts", "utf8");
   assert.equal([...liveSource.matchAll(/bindTools\(/g)].length, 1);
-  assert.match(liveSource, /bindTools\(liveModelTools\(\)\)/);
+  assert.match(liveSource, /bindTools\(liveModelTools\(/);
   const catalogSource = fs.readFileSync(
     "packages/runtime/src/catalog.ts",
     "utf8",
@@ -91,7 +91,7 @@ test("catalog is a projection of the tools bound to the live model", () => {
   }
   assert.match(
     fs.readFileSync("packages/runtime/src/engine.ts", "utf8"),
-    /lookupBoundTool\(call\.name\)/,
+    /lookupBoundTool\(call\.name/,
   );
   assert.equal(nameLiteralCount(path.resolve("packages")), 4);
   assert.equal(nameLiteralCount(path.resolve("apps")), 0);

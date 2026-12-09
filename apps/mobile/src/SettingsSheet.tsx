@@ -8,7 +8,14 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { ToolCatalogSchema, type ToolCatalogEntry } from "@pa/contracts";
+import {
+  DECLARATIVE_TOOL_PARAMETERS,
+  TOOL_NAME_PATTERN,
+  ToolCatalogSchema,
+  declarativeRegistration,
+  type ToolCatalogEntry,
+  type ToolOperation,
+} from "@pa/contracts";
 import {
   connectWithPair,
   connectWithToken,
@@ -42,6 +49,10 @@ export function SettingsSheet({
   const [busy, setBusy] = useState(false);
   const [catalog, setCatalog] = useState<ToolCatalogEntry[] | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [registerOpen, setRegisterOpen] = useState(false);
+  const [toolName, setToolName] = useState("");
+  const [toolDescription, setToolDescription] = useState("");
+  const [toolOperation, setToolOperation] = useState<ToolOperation>("list");
   const tokenTaken = useRef("");
   const connected = projection.connection === "live";
 
@@ -75,6 +86,45 @@ export function SettingsSheet({
       cancelled = true;
     };
   }, [open, connected]);
+
+  async function registerTool(): Promise<void> {
+    const current = getClient();
+    const name = toolName.trim();
+    const description = toolDescription.trim();
+    if (!current || !connected) {
+      setError("连接后才能登记工具。");
+      return;
+    }
+    if (!TOOL_NAME_PATTERN.test(name)) {
+      setError("工具名不正确。");
+      return;
+    }
+    if (description.length === 0) {
+      setError("请填写说明。");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await current.registerTool(
+        declarativeRegistration({
+          name,
+          description,
+          operation: toolOperation,
+        }),
+      );
+      setToolName("");
+      setToolDescription("");
+      const listed = await current.listTools();
+      setCatalog(ToolCatalogSchema.parse(listed).tools);
+      setCatalogError(null);
+      setError("已登记。目录来自当前绑定的工具。");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "无法登记工具");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function saveToken(): Promise<void> {
     const current = token;
@@ -206,8 +256,80 @@ export function SettingsSheet({
             ) : null}
             <Text style={styles.heading}>工具</Text>
             <Text style={styles.muted}>
-              只读目录，来自当前网关绑定的工具。不能在这里执行或新增。
+              目录来自当前网关实际绑定的工具。可以登记白名单里的声明式工具；不能在这里执行，也不能提交代码或命令。
             </Text>
+            {connected ? (
+              <>
+                <Pressable onPress={() => setRegisterOpen((value) => !value)}>
+                  <Text style={styles.center}>
+                    {registerOpen ? "收起登记" : "登记工具"}
+                  </Text>
+                </Pressable>
+                {registerOpen ? (
+                  <>
+                    <Text style={styles.muted}>名称</Text>
+                    <TextInput
+                      value={toolName}
+                      onChangeText={setToolName}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      accessibilityLabel="工具名称"
+                      style={styles.input}
+                    />
+                    <Text style={styles.muted}>说明</Text>
+                    <TextInput
+                      value={toolDescription}
+                      onChangeText={setToolDescription}
+                      accessibilityLabel="工具说明"
+                      style={styles.input}
+                    />
+                    <Text style={styles.muted}>操作</Text>
+                    <View style={styles.operations}>
+                      {(
+                        [
+                          ["list", "列目录"],
+                          ["read", "读资料"],
+                          ["write", "需审批的写入"],
+                        ] as const
+                      ).map(([operation, label]) => (
+                        <Pressable
+                          key={operation}
+                          onPress={() => setToolOperation(operation)}
+                          style={
+                            toolOperation === operation
+                              ? styles.primary
+                              : styles.secondary
+                          }
+                        >
+                          <Text
+                            style={
+                              toolOperation === operation
+                                ? styles.primaryText
+                                : styles.center
+                            }
+                          >
+                            {label}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                    <Text style={styles.muted}>
+                      {parameterPreview(toolOperation)}
+                      {toolOperation === "write" ? "写入前需要人工审批。" : ""}
+                    </Text>
+                    <Pressable
+                      style={styles.primary}
+                      disabled={
+                        busy || !toolName.trim() || !toolDescription.trim()
+                      }
+                      onPress={() => void registerTool()}
+                    >
+                      <Text style={styles.primaryText}>登记</Text>
+                    </Pressable>
+                  </>
+                ) : null}
+              </>
+            ) : null}
             {!connected ? (
               <Text style={styles.muted}>连接后可查看工具。</Text>
             ) : null}
@@ -237,6 +359,14 @@ export function SettingsSheet({
       </View>
     </Modal>
   );
+}
+
+function parameterPreview(operation: ToolOperation): string {
+  const parameters = DECLARATIVE_TOOL_PARAMETERS[operation];
+  if (parameters.length === 0) return "这个操作没有参数。";
+  return `参数 ${parameters
+    .map((item) => `${item.name}：${item.description}`)
+    .join("，")}。`;
 }
 
 const styles = StyleSheet.create({
@@ -285,4 +415,5 @@ const styles = StyleSheet.create({
   },
   toolName: { fontWeight: "700", fontSize: 13 },
   toolBody: { fontSize: 12, lineHeight: 18 },
+  operations: { gap: 8 },
 });

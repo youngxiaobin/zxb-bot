@@ -3,7 +3,6 @@ import path from "node:path";
 import { type BaseMessageLike, ToolMessage } from "@langchain/core/messages";
 import { Command, interrupt } from "@langchain/langgraph";
 import {
-  TOOL_DELEGATE,
   TOOL_LIST,
   TOOL_LIST_VERSION,
   TOOL_READ,
@@ -14,7 +13,7 @@ import {
   type EphemeralPreview,
 } from "@pa/contracts";
 import { sha256Json, type AppStore } from "@pa/persistence";
-import { lookupBoundTool } from "./catalog.js";
+import { lookupBoundBinding, lookupBoundTool } from "./catalog.js";
 import { FaultController } from "./faults.js";
 import { compileRunGraph } from "./graph.js";
 import {
@@ -301,6 +300,7 @@ export class AgentRuntime {
           model: this.openai.model,
           messages,
           timeoutMs: this.toolTimeoutMs,
+          registered: this.store.listRegisteredTools(String(run.user_id)),
         });
       } catch {
         // 供应方的原始错误可能包含凭据或请求内容。
@@ -326,52 +326,15 @@ export class AgentRuntime {
       messages.push(decision.message);
       for (const call of decision.toolCalls) {
         if (TERMINAL.has(String(this.mustRun(runId).status))) return;
-        let result: unknown;
-        if (!lookupBoundTool(call.name)) {
-          result = { error: "工具不受支持。" };
-        } else if (call.name === TOOL_DELEGATE) {
-          await this.runSpecialists(run);
-          result = { summary: this.compose(runId) };
-        } else if (call.name === TOOL_WRITE) {
-          const body = String(call.args.body ?? decision.text ?? "");
-          const title = String(call.args.title ?? "个人助理摘要");
-          const begun = this.store.beginTool({
-            logicalKey: TOOL_WRITE,
-            runId,
-            rootRunId: runId,
-            userId: String(run.user_id),
-            sessionId: String(run.session_id),
-            toolName: TOOL_WRITE,
-            toolVersion: TOOL_WRITE_VERSION,
-            params: { title, body },
-            paramsHash: sha256Json({ title, body }),
-            resource: `sandbox/notes/${runId}.md`,
-            sideEffect: true,
-            requiresApproval: true,
-            approvalTtlMs: this.approvalTtlMs,
-          });
-          if (!begun.blocked) {
-            this.store.patchRun(runId, { output_draft: body });
-            this.publish(begun.events);
-            return;
-          }
-          if (!begun.event) return;
-          this.publish([begun.event]);
-          result = { error: "工具预算不足，未创建写入审批。" };
-        } else if (call.name === TOOL_READ || call.name === TOOL_LIST) {
-          const name = String(call.args.name ?? "weekly-notes.md");
-          result = await this.oneRead(
-            run,
-            `live:${call.name}:${name}`,
-            call.name === TOOL_LIST ? "" : name,
-            call.name === TOOL_LIST,
-          );
-        } else {
-          result = { error: "工具不受支持。" };
-        }
+        const dispatched = await this.dispatchBoundCall(
+          runId,
+          { name: call.name, args: call.args },
+          decision.text,
+        );
+        if (dispatched.paused) return;
         messages.push(
           new ToolMessage({
-            content: JSON.stringify(result),
+            content: JSON.stringify(dispatched.result),
             tool_call_id: call.id,
           }),
         );
@@ -545,15 +508,105 @@ export class AgentRuntime {
     }
   }
 
+  async dispatchBoundCall(
+    runId: string,
+    call: { name: string; args: unknown },
+    fallbackText = "",
+  ): Promise<{ result: unknown; paused: boolean }> {
+    const run = this.mustRun(runId);
+    const registered = this.store.listRegisteredTools(String(run.user_id));
+    const args = argsOf(call.args);
+    if (!lookupBoundTool(call.name, registered)) {
+      return { result: { error: "工具不受支持。" }, paused: false };
+    }
+    const binding = lookupBoundBinding(call.name, registered);
+    if (!binding) {
+      return { result: { error: "工具不受支持。" }, paused: false };
+    }
+    if (binding.operation === "delegate") {
+      await this.runSpecialists(run);
+      return { result: { summary: this.compose(runId) }, paused: false };
+    }
+    if (binding.operation === "write") {
+      if (!binding.requiresApproval) {
+        return { result: { error: "工具不受支持。" }, paused: false };
+      }
+      const builtin = binding.name === TOOL_WRITE;
+      const title = builtin
+        ? String(args.title ?? "个人助理摘要")
+        : typeof args.title === "string"
+          ? args.title
+          : "个人助理摘要";
+      const body = builtin
+        ? String(args.body ?? fallbackText)
+        : typeof args.body === "string"
+          ? args.body
+          : "";
+      const params = { title, body };
+      const begun = this.store.beginTool({
+        logicalKey: binding.name,
+        runId,
+        rootRunId: runId,
+        userId: String(run.user_id),
+        sessionId: String(run.session_id),
+        toolName: binding.name,
+        toolVersion: binding.version,
+        params,
+        paramsHash: sha256Json(params),
+        resource: `sandbox/notes/${runId}.md`,
+        sideEffect: true,
+        requiresApproval: true,
+        approvalTtlMs: this.approvalTtlMs,
+      });
+      if (!begun.blocked) {
+        this.store.patchRun(runId, { output_draft: body });
+        this.publish(begun.events);
+        return { result: { accepted: true }, paused: true };
+      }
+      if (!begun.event) return { result: null, paused: true };
+      this.publish([begun.event]);
+      return {
+        result: { error: "工具预算不足，未创建写入审批。" },
+        paused: false,
+      };
+    }
+    if (binding.operation === "read" || binding.operation === "list") {
+      const builtin = binding.name === TOOL_READ || binding.name === TOOL_LIST;
+      const name = builtin
+        ? String(args.name ?? "weekly-notes.md")
+        : typeof args.name === "string" && args.name.length > 0
+          ? args.name
+          : "weekly-notes.md";
+      const identity =
+        binding.name === TOOL_LIST || binding.name === TOOL_READ
+          ? undefined
+          : { toolName: binding.name, toolVersion: binding.version };
+      const result = await this.oneRead(
+        run,
+        `live:${call.name}:${name}`,
+        binding.operation === "list" ? "" : name,
+        binding.operation === "list",
+        identity,
+      );
+      return { result, paused: false };
+    }
+    return { result: { error: "工具不受支持。" }, paused: false };
+  }
+
   private async oneRead(
     run: SqlRow,
     logicalKey: string,
     name: string,
     list = false,
+    identity?: { toolName: string; toolVersion: string },
   ): Promise<unknown> {
     const begun = list
-      ? this.store.beginTool(this.listInput(run, logicalKey))
-      : this.store.beginTool(this.readInput(run, logicalKey, name));
+      ? this.store.beginTool(
+          this.listInput(run, logicalKey, String(run.id), identity),
+        )
+      : this.store.beginTool(
+          this.readInput(run, logicalKey, name, String(run.id), identity),
+        );
     if (begun.blocked) {
       if (begun.event) this.publish([begun.event]);
       return { error: "工具未执行。" };
@@ -864,10 +917,20 @@ export class AgentRuntime {
         result = written;
         await this.faults.holdAfter();
         this.faults.crashIfNeeded();
-      } else if (String(tool.tool_name) === TOOL_LIST) {
-        result = { files: listFixtures(this.fixturesDir) };
       } else {
-        result = readFixture(this.fixturesDir, String(params.name));
+        const binding = lookupBoundBinding(
+          String(tool.tool_name),
+          this.store.listRegisteredTools(String(tool.user_id)),
+        );
+        if (binding?.operation === "list") {
+          result = { files: listFixtures(this.fixturesDir) };
+        } else if (binding?.operation === "read") {
+          result = readFixture(this.fixturesDir, String(params.name ?? ""));
+        } else {
+          throw Object.assign(new Error("工具不受支持。"), {
+            code: "TOOL_FAILED",
+          });
+        }
       }
       if (
         !this.store.finishTool(String(tool.id), token, "succeeded", { result })
@@ -1096,6 +1159,7 @@ export class AgentRuntime {
     logicalKey: string,
     name: string,
     runId = String(run.id),
+    identity?: { toolName: string; toolVersion: string },
   ) {
     const params = { name };
     return {
@@ -1104,8 +1168,8 @@ export class AgentRuntime {
       rootRunId: String(run.id),
       userId: String(run.user_id),
       sessionId: String(run.session_id),
-      toolName: TOOL_READ,
-      toolVersion: TOOL_READ_VERSION,
+      toolName: identity?.toolName ?? TOOL_READ,
+      toolVersion: identity?.toolVersion ?? TOOL_READ_VERSION,
       params,
       paramsHash: sha256Json(params),
       resource: `fixtures/${name}`,
@@ -1115,7 +1179,12 @@ export class AgentRuntime {
     };
   }
 
-  private listInput(run: SqlRow, logicalKey: string, runId = String(run.id)) {
+  private listInput(
+    run: SqlRow,
+    logicalKey: string,
+    runId = String(run.id),
+    identity?: { toolName: string; toolVersion: string },
+  ) {
     const params = {};
     return {
       logicalKey,
@@ -1123,8 +1192,8 @@ export class AgentRuntime {
       rootRunId: String(run.id),
       userId: String(run.user_id),
       sessionId: String(run.session_id),
-      toolName: TOOL_LIST,
-      toolVersion: TOOL_LIST_VERSION,
+      toolName: identity?.toolName ?? TOOL_LIST,
+      toolVersion: identity?.toolVersion ?? TOOL_LIST_VERSION,
       params,
       paramsHash: sha256Json(params),
       resource: "fixtures",
@@ -1135,9 +1204,13 @@ export class AgentRuntime {
   }
 
   private writeTool(runId: string): SqlRow | null {
+    // 内置写入和声明式写入使用各自的 logical_key，但都带 side_effect。
+    // 恢复审批时按这条副作用记录找回去，仍然只执行一次本地笔记写入。
     const rows = this.store.db
-      .prepare("SELECT * FROM tool_calls WHERE root_run_id=? AND logical_key=?")
-      .get(runId, TOOL_WRITE) as SqlRow | undefined;
+      .prepare(
+        "SELECT * FROM tool_calls WHERE root_run_id=? AND side_effect=1 ORDER BY created_at ASC LIMIT 1",
+      )
+      .get(runId) as SqlRow | undefined;
     return rows ?? null;
   }
 
@@ -1151,6 +1224,11 @@ export class AgentRuntime {
     if (!run.active_deadline_at) return false;
     return Date.now() > Date.parse(String(run.active_deadline_at));
   }
+}
+
+function argsOf(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return value as Record<string, unknown>;
 }
 
 function formatEvidence(outputJson: string): string {

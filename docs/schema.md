@@ -2,7 +2,9 @@
 
 权威 SQL 在 `packages/persistence/src/migrations.ts`。启动时核对校验和，不匹配就拒绝启动。每次连接都打开 `foreign_keys`、WAL、`synchronous=FULL` 和 `busy_timeout=5000`，并执行 `foreign_key_check`。
 
-表：`schema_migrations`、`meta`、`users`、`devices`、`channels`、`pairing_grants`、`sessions`、`session_grants`、`messages`、`runs`、`tool_calls`、`approvals`、`expert_tasks`、`events`、`command_receipts`、`effect_log`、`executor_lock`。
+表：`schema_migrations`、`meta`、`users`、`devices`、`channels`、`pairing_grants`、`sessions`、`session_grants`、`messages`、`runs`、`tool_calls`、`approvals`、`expert_tasks`、`events`、`command_receipts`、`effect_log`、`executor_lock`、`registered_tools`。
+
+`001_init` 的 SQL 和校验和保持不变。`002_registered_tools` 只新增 `registered_tools`。已有库在校验和匹配时补上尚未应用的迁移；某一版校验和不匹配则拒绝启动，不改写那一版已经落库的 SQL。`registered_tools` 以 `(user_id, name)` 为主键，`operation` 只能是 `list`、`read` 或 `write`。参数说明放在 `parameters_json`，没有代码或命令列。
 
 约束：
 
