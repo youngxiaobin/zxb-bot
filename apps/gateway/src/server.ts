@@ -246,11 +246,12 @@ export async function startGateway(
         });
         return;
       }
+      const registered = store.listRegisteredTools(auth.userId);
       if (names.length === 0) {
         sendJson(
           res,
           200,
-          ToolCatalogSchema.parse({ tools: boundToolCatalog() }),
+          ToolCatalogSchema.parse({ tools: boundToolCatalog(registered) }),
         );
         return;
       }
@@ -264,7 +265,7 @@ export async function startGateway(
         });
         return;
       }
-      const entry = lookupBoundTool(name);
+      const entry = lookupBoundTool(name, registered);
       if (!entry) {
         sendJson(res, 404, {
           error: {

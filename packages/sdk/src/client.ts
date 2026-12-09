@@ -3,6 +3,7 @@ import {
   CommandSchema,
   ErrorCodes,
   PROTOCOL,
+  type ToolRegistration,
   PROJECTION_VERSION,
   type ClientFrame,
   type Command,
@@ -376,6 +377,19 @@ export class PersonalAgentClient {
     idempotencyKey = crypto.randomUUID(),
   ): Promise<CommandReceipt> {
     return this.send(command("run.cancel", idempotencyKey, { runId }));
+  }
+
+  async registerTool(
+    input: ToolRegistration,
+    idempotencyKey = crypto.randomUUID(),
+  ): Promise<CommandReceipt> {
+    return this.send({
+      protocol: PROTOCOL,
+      commandId: idempotencyKey,
+      idempotencyKey,
+      type: "tool.register",
+      payload: input,
+    });
   }
 
   async listTools(): Promise<ToolCatalog> {

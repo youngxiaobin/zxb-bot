@@ -5,7 +5,7 @@ export const EVENT_PROTOCOL = "pa.event.v1" as const;
 export const WS_PROTOCOL = "pa.ws.v1" as const;
 export const WORKFLOW_VERSION = "pa-workflow.v1" as const;
 export const CHECKPOINT_COMPAT = "langgraph-sqlite-saver.v1" as const;
-export const SCHEMA_VERSION = 1 as const;
+export const SCHEMA_VERSION = 2 as const;
 export const PROJECTION_VERSION = 1 as const;
 export const MAX_EXPERT_FANOUT = 2 as const;
 export const DEFAULT_TOOL_BUDGET = 30 as const;
@@ -18,6 +18,163 @@ export const TOOL_LIST_VERSION = "list-fixtures.v1" as const;
 export const TOOL_READ_VERSION = "read-fixture.v1" as const;
 export const TOOL_WRITE_VERSION = "write-demo-note.v1" as const;
 export const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+export const REGISTERED_TOOL_VERSION = "registered.v1" as const;
+export const BUILTIN_TOOL_NAMES = [
+  TOOL_LIST,
+  TOOL_READ,
+  TOOL_DELEGATE,
+  TOOL_WRITE,
+] as const;
+export const MAX_TOOL_CATALOG = 32 as const;
+export const MAX_REGISTERED_TOOLS =
+  MAX_TOOL_CATALOG - BUILTIN_TOOL_NAMES.length;
+
+export const DECLARATIVE_TOOL_PARAMETERS = {
+  list: [],
+  read: [{ name: "name", type: "string", description: "资料文件名" }],
+  write: [
+    { name: "title", type: "string", description: "标题" },
+    { name: "body", type: "string", description: "正文" },
+  ],
+} as const;
+
+export type ToolOperation = keyof typeof DECLARATIVE_TOOL_PARAMETERS;
+
+const FORBIDDEN_CONFIG_KEYS = new Set([
+  "argv",
+  "bin",
+  "cmd",
+  "code",
+  "command",
+  "commands",
+  "eval",
+  "exec",
+  "fn",
+  "function",
+  "handler",
+  "implementation",
+  "import",
+  "module",
+  "plugin",
+  "program",
+  "require",
+  "script",
+  "scripts",
+  "shell",
+  "source",
+]);
+
+export const DeclarativeParameterSchema = z
+  .object({
+    name: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+    type: z.literal("string"),
+    description: z.string().min(1).max(200),
+  })
+  .strict();
+export type DeclarativeParameter = z.infer<typeof DeclarativeParameterSchema>;
+
+export const ToolRegistrationSchema = z
+  .object({
+    name: z.string().regex(TOOL_NAME_PATTERN),
+    description: z.string().min(1).max(400),
+    operation: z.string().min(1).max(64),
+    parameters: z.array(DeclarativeParameterSchema).max(8),
+  })
+  .strict();
+export type ToolRegistration = z.infer<typeof ToolRegistrationSchema>;
+
+export type DeclarativeTool = {
+  name: string;
+  description: string;
+  operation: ToolOperation;
+  parameters: DeclarativeParameter[];
+};
+
+export type DeclarativeToolIssue = "operation" | "parameters" | "name" | "code";
+
+export function declarativeRegistration(input: {
+  name: string;
+  description: string;
+  operation: ToolOperation;
+}): ToolRegistration {
+  return {
+    name: input.name,
+    description: input.description,
+    operation: input.operation,
+    parameters: DECLARATIVE_TOOL_PARAMETERS[input.operation].map((item) => ({
+      name: item.name,
+      type: item.type,
+      description: item.description,
+    })),
+  };
+}
+
+export function checkDeclarativeTool(
+  input: unknown,
+):
+  | { ok: true; tool: DeclarativeTool }
+  | { ok: false; reason: DeclarativeToolIssue } {
+  if (containsForbiddenKey(input)) return { ok: false, reason: "code" };
+  const parsed = ToolRegistrationSchema.safeParse(input);
+  if (!parsed.success) return { ok: false, reason: "parameters" };
+  if (parsed.data.description.includes("\0"))
+    return { ok: false, reason: "code" };
+  const description = parsed.data.description.trim();
+  if (description.length === 0) return { ok: false, reason: "parameters" };
+  if ((BUILTIN_TOOL_NAMES as readonly string[]).includes(parsed.data.name)) {
+    return { ok: false, reason: "name" };
+  }
+  if (
+    parsed.data.operation !== "list" &&
+    parsed.data.operation !== "read" &&
+    parsed.data.operation !== "write"
+  ) {
+    return { ok: false, reason: "operation" };
+  }
+  const operation: ToolOperation = parsed.data.operation;
+  const expected = DECLARATIVE_TOOL_PARAMETERS[operation];
+  const seen = new Set<string>();
+  for (const parameter of parsed.data.parameters) {
+    if (parameter.description.includes("\0"))
+      return { ok: false, reason: "code" };
+    if (parameter.description.trim().length === 0)
+      return { ok: false, reason: "parameters" };
+    if (seen.has(parameter.name)) return { ok: false, reason: "parameters" };
+    seen.add(parameter.name);
+  }
+  if (seen.size !== expected.length) return { ok: false, reason: "parameters" };
+  for (const item of expected) {
+    if (!seen.has(item.name)) return { ok: false, reason: "parameters" };
+  }
+  return {
+    ok: true,
+    tool: {
+      name: parsed.data.name,
+      description,
+      operation,
+      parameters: expected.map((item) => {
+        const found = parsed.data.parameters.find(
+          (parameter) => parameter.name === item.name,
+        );
+        return {
+          name: item.name,
+          type: "string" as const,
+          description: String(found?.description ?? "").trim(),
+        };
+      }),
+    },
+  };
+}
+
+function containsForbiddenKey(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsForbiddenKey);
+  if (!value || typeof value !== "object") return false;
+  for (const [key, child] of Object.entries(value)) {
+    if (FORBIDDEN_CONFIG_KEYS.has(key.toLowerCase())) return true;
+    if (containsForbiddenKey(child)) return true;
+  }
+  return false;
+}
 
 export const ToolCatalogEntrySchema = z
   .object({
@@ -31,7 +188,7 @@ export type ToolCatalogEntry = z.infer<typeof ToolCatalogEntrySchema>;
 
 export const ToolCatalogSchema = z
   .object({
-    tools: z.array(ToolCatalogEntrySchema).min(1).max(32),
+    tools: z.array(ToolCatalogEntrySchema).min(1).max(MAX_TOOL_CATALOG),
   })
   .strict();
 export type ToolCatalog = z.infer<typeof ToolCatalogSchema>;
@@ -70,6 +227,8 @@ export const ErrorCodes = {
   TEST_HOOKS_DISABLED: "TEST_HOOKS_DISABLED",
   OFFLINE: "OFFLINE",
   EXECUTOR_BUSY: "EXECUTOR_BUSY",
+  TOOL_NAME_TAKEN: "TOOL_NAME_TAKEN",
+  TOOL_LIMIT: "TOOL_LIMIT",
 } as const;
 
 export type ErrorCode = (typeof ErrorCodes)[keyof typeof ErrorCodes];
@@ -126,6 +285,11 @@ export const CommandSchema = z.discriminatedUnion("type", [
     ...commandMeta,
     type: z.literal("device.revoke"),
     payload: z.object({ deviceId: IdSchema }).strict(),
+  }),
+  z.object({
+    ...commandMeta,
+    type: z.literal("tool.register"),
+    payload: ToolRegistrationSchema,
   }),
 ]);
 
@@ -402,6 +566,8 @@ export function httpStatusForCode(code: string): number {
     case ErrorCodes.RUN_CANCELLED:
     case ErrorCodes.PROVIDER_NOT_CONFIGURED:
     case ErrorCodes.PAIRING_CONSUMED:
+    case ErrorCodes.TOOL_NAME_TAKEN:
+    case ErrorCodes.TOOL_LIMIT:
       return 409;
     case ErrorCodes.CURSOR_EXPIRED:
     case ErrorCodes.PAIRING_EXPIRED:

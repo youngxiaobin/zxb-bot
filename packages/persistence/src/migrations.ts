@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-export const MIGRATION_VERSION = 1;
+export const MIGRATION_VERSION = 2;
 export const MIGRATION_NAME = "001_init";
 
 export const MIGRATION_SQL = `
@@ -283,6 +283,32 @@ CREATE TABLE executor_lock (
 );
 `;
 
-export function migrationChecksum(): string {
-  return createHash("sha256").update(MIGRATION_SQL).digest("hex");
+export const MIGRATION_V2_NAME = "002_registered_tools";
+
+export const MIGRATION_V2_SQL = `
+CREATE TABLE registered_tools (
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  operation TEXT NOT NULL CHECK (operation IN ('list', 'read', 'write')),
+  parameters_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, name),
+  FOREIGN KEY (user_id) REFERENCES users(id)
+);
+`;
+
+export type SqlMigration = {
+  version: number;
+  name: string;
+  sql: string;
+};
+
+export const MIGRATIONS: readonly SqlMigration[] = [
+  { version: 1, name: MIGRATION_NAME, sql: MIGRATION_SQL },
+  { version: 2, name: MIGRATION_V2_NAME, sql: MIGRATION_V2_SQL },
+];
+
+export function migrationChecksum(sql = MIGRATION_SQL): string {
+  return createHash("sha256").update(sql).digest("hex");
 }

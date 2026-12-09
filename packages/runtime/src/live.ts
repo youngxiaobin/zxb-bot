@@ -1,5 +1,6 @@
 import type { BaseMessageLike } from "@langchain/core/messages";
 import { ChatOpenAI } from "@langchain/openai";
+import type { DeclarativeTool } from "@pa/contracts";
 import { liveModelTools } from "./catalog.js";
 
 export let liveCompletionCount = 0;
@@ -10,6 +11,7 @@ export async function completeLive(input: {
   model: string;
   messages: BaseMessageLike[];
   timeoutMs: number;
+  registered?: readonly DeclarativeTool[];
 }) {
   if (!input.apiKey) {
     throw Object.assign(new Error("未配置实况模型"), {
@@ -24,7 +26,7 @@ export async function completeLive(input: {
     temperature: 0,
     configuration: input.baseUrl ? { baseURL: input.baseUrl } : undefined,
   });
-  const bound = model.bindTools(liveModelTools());
+  const bound = model.bindTools(liveModelTools(input.registered));
   const response = await bound.invoke(input.messages);
   const text =
     typeof response.content === "string"

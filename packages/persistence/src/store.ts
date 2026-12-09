@@ -4,9 +4,13 @@ import path from "node:path";
 import {
   CHECKPOINT_COMPAT,
   EVENT_PROTOCOL,
+  MAX_REGISTERED_TOOLS,
+  SCHEMA_VERSION,
   WORKFLOW_VERSION,
   type ApprovalView,
   type Command,
+  type DeclarativeTool,
+  type DeclarativeToolIssue,
   type DurableEvent,
   type MessageView,
   type OutcomeView,
@@ -14,19 +18,16 @@ import {
   type SessionView,
   type Snapshot,
   type SpecialistView,
+  type ToolRegistration,
   type ToolView,
+  checkDeclarativeTool,
   isOwnerVisibleEvent,
 } from "@pa/contracts";
 import type Database from "better-sqlite3";
 import { signCursor, verifyCursor, type CursorCheck } from "./cursor.js";
 import { DomainError } from "./errors.js";
 import { commandPayloadHash } from "./hash.js";
-import {
-  MIGRATION_NAME,
-  MIGRATION_SQL,
-  MIGRATION_VERSION,
-  migrationChecksum,
-} from "./migrations.js";
+import { MIGRATIONS, migrationChecksum } from "./migrations.js";
 import { openAppDatabase, pidAlive } from "./open.js";
 
 type SqlRow = Record<string, unknown>;
@@ -92,28 +93,35 @@ export class AppStore {
       )
       .get();
     if (!existing) {
-      this.db.exec(MIGRATION_SQL);
-      this.db
-        .prepare(
-          "INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES (?, ?, ?, ?)",
-        )
-        .run(MIGRATION_VERSION, MIGRATION_NAME, migrationChecksum(), nowIso());
-      this.db.pragma(`user_version = ${MIGRATION_VERSION}`);
-    } else {
+      const first = MIGRATIONS[0];
+      if (!first) {
+        throw new DomainError("SCHEMA_MISMATCH", "缺少数据库迁移。");
+      }
+      this.db.exec(first.sql);
+      this.recordMigration(first);
+    }
+    for (const migration of MIGRATIONS) {
       const row = this.db
         .prepare(
           "SELECT version, checksum FROM schema_migrations WHERE version=?",
         )
-        .get(MIGRATION_VERSION) as
+        .get(migration.version) as
         | { version: number; checksum: string }
         | undefined;
-      if (!row || row.checksum !== migrationChecksum()) {
+      if (!row) {
+        this.db.exec(migration.sql);
+        this.recordMigration(migration);
+        continue;
+      }
+      if (row.checksum !== migrationChecksum(migration.sql)) {
         throw new DomainError(
           "SCHEMA_MISMATCH",
           "数据库迁移校验和不匹配。不会自动改写已有库。",
         );
       }
     }
+    const latest = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 1;
+    this.db.pragma(`user_version = ${latest}`);
     const fk = this.db.pragma("foreign_key_check") as unknown[];
     if (fk.length > 0) {
       throw new DomainError("FOREIGN_KEY_CHECK", "foreign_key_check 未通过");
@@ -146,7 +154,27 @@ export class AppStore {
     set("cursor_secret", randomBytes(32).toString("base64url"));
     set("workflow_version", WORKFLOW_VERSION);
     set("checkpoint_compat", CHECKPOINT_COMPAT);
-    set("schema_version", "1");
+    set("schema_version", String(SCHEMA_VERSION));
+    this.db
+      .prepare("UPDATE meta SET value=? WHERE key='schema_version'")
+      .run(String(SCHEMA_VERSION));
+  }
+
+  private recordMigration(migration: {
+    version: number;
+    name: string;
+    sql: string;
+  }): void {
+    this.db
+      .prepare(
+        "INSERT INTO schema_migrations(version, name, checksum, applied_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(
+        migration.version,
+        migration.name,
+        migrationChecksum(migration.sql),
+        nowIso(),
+      );
   }
 
   meta(key: string): string | null {
@@ -471,6 +499,8 @@ export class AppStore {
         return this.resolveApproval(auth, command.payload);
       case "device.revoke":
         return this.revokeDevice(auth, command.payload.deviceId);
+      case "tool.register":
+        return this.registerTool(auth, command.payload);
       default:
         throw new DomainError("MALFORMED", "未知命令。");
     }
@@ -862,6 +892,92 @@ export class AppStore {
       };
     }
     throw new DomainError("DECISION_CONFLICT", "审批已经以相反的决定结束。");
+  }
+
+  listRegisteredTools(userId: string): DeclarativeTool[] {
+    const rows = this.db
+      .prepare(
+        `SELECT name, description, operation, parameters_json
+         FROM registered_tools WHERE user_id=? ORDER BY created_at, name`,
+      )
+      .all(userId) as Array<{
+      name: string;
+      description: string;
+      operation: string;
+      parameters_json: string;
+    }>;
+    const tools: DeclarativeTool[] = [];
+    for (const row of rows) {
+      let parameters: unknown;
+      try {
+        parameters = JSON.parse(row.parameters_json);
+      } catch {
+        continue;
+      }
+      const checked = checkDeclarativeTool({
+        name: row.name,
+        description: row.description,
+        operation: row.operation,
+        parameters,
+      });
+      if (checked.ok) tools.push(checked.tool);
+    }
+    return tools;
+  }
+
+  private registerTool(
+    auth: AuthContext,
+    payload: ToolRegistration,
+  ): CommandOutcome {
+    const checked = checkDeclarativeTool(payload);
+    if (!checked.ok) {
+      throw new DomainError(
+        checked.reason === "name" ? "TOOL_NAME_TAKEN" : "MALFORMED",
+        declarativeIssueMessage(checked.reason),
+      );
+    }
+    const duplicate = this.db
+      .prepare(
+        "SELECT 1 AS ok FROM registered_tools WHERE user_id=? AND name=?",
+      )
+      .get(auth.userId, checked.tool.name);
+    if (duplicate) {
+      throw new DomainError("TOOL_NAME_TAKEN", "这个名字不能登记。");
+    }
+    const count = this.db
+      .prepare("SELECT COUNT(*) AS n FROM registered_tools WHERE user_id=?")
+      .get(auth.userId) as { n: number };
+    if (Number(count.n) >= MAX_REGISTERED_TOOLS) {
+      throw new DomainError("TOOL_LIMIT", "登记数量已到上限。");
+    }
+    this.db
+      .prepare(
+        `INSERT INTO registered_tools(
+          user_id, name, description, operation, parameters_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        auth.userId,
+        checked.tool.name,
+        checked.tool.description,
+        checked.tool.operation,
+        JSON.stringify(checked.tool.parameters),
+        nowIso(),
+      );
+    const write = checked.tool.operation === "write";
+    return {
+      httpStatus: 200,
+      body: {
+        name: checked.tool.name,
+        description: checked.tool.description,
+        operation: checked.tool.operation,
+        effect: write ? "write" : "read",
+        requiresApproval: write,
+      },
+      events: [],
+      kickRunId: null,
+      replayed: false,
+    };
   }
 
   private revokeDevice(auth: AuthContext, deviceId: string): CommandOutcome {
@@ -2000,6 +2116,19 @@ export class AppStore {
         message,
       },
     });
+  }
+}
+
+function declarativeIssueMessage(reason: DeclarativeToolIssue): string {
+  switch (reason) {
+    case "operation":
+      return "操作类型不在白名单里。";
+    case "name":
+      return "这个名字不能登记。";
+    case "code":
+      return "不能附带代码或命令。";
+    default:
+      return "声明式参数与这个操作不匹配。";
   }
 }
 

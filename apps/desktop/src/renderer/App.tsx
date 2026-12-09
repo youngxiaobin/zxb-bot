@@ -7,7 +7,14 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { ToolCatalogSchema, type ToolCatalogEntry } from "@pa/contracts";
+import {
+  DECLARATIVE_TOOL_PARAMETERS,
+  TOOL_NAME_PATTERN,
+  ToolCatalogSchema,
+  declarativeRegistration,
+  type ToolCatalogEntry,
+  type ToolOperation,
+} from "@pa/contracts";
 import type { MarkdownSpan, Projection } from "@pa/sdk";
 import {
   emptyProjection,
@@ -70,6 +77,10 @@ export function App() {
   const [pairingOpen, setPairingOpen] = useState(false);
   const [catalog, setCatalog] = useState<ToolCatalogEntry[] | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [registerOpen, setRegisterOpen] = useState(false);
+  const [toolName, setToolName] = useState("");
+  const [toolDescription, setToolDescription] = useState("");
+  const [toolOperation, setToolOperation] = useState<ToolOperation>("list");
   const [menuOpen, setMenuOpen] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -301,6 +312,49 @@ export function App() {
     } catch (error) {
       setNotice(error instanceof Error ? error.message : "地址无效");
       return null;
+    }
+  }
+
+  async function registerTool() {
+    if (!connected) return;
+    const name = toolName.trim();
+    const description = toolDescription.trim();
+    if (!TOOL_NAME_PATTERN.test(name)) {
+      setNotice("工具名不正确。");
+      return;
+    }
+    if (description.length === 0) {
+      setNotice("请填写说明。");
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const payload = declarativeRegistration({
+        name,
+        description,
+        operation: toolOperation,
+      });
+      if (bridge) {
+        await bridge.command({ type: "tool.register", payload });
+      } else if (browser) {
+        await browser.registerTool(payload);
+      } else {
+        setNotice("连接后才能登记工具。");
+        return;
+      }
+      setToolName("");
+      setToolDescription("");
+      const pending = bridge ? bridge.listTools() : browser?.listTools();
+      if (pending) {
+        setCatalog(ToolCatalogSchema.parse(await pending).tools);
+        setCatalogError(null);
+      }
+      setNotice("已登记。目录来自当前绑定的工具。");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "无法登记工具");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -650,8 +704,81 @@ export function App() {
                 <section className="tool-catalog" data-action="tool-catalog">
                   <h2>工具</h2>
                   <p className="tool-note">
-                    只读目录，来自当前网关绑定的工具。不能在这里执行或新增。
+                    目录来自当前网关实际绑定的工具。可以登记白名单里的声明式工具；不能在这里执行，也不能提交代码或命令。
                   </p>
+                  {connected ? (
+                    <div className="pair">
+                      <button
+                        className="full ghost"
+                        type="button"
+                        data-action="toggle-register-tool"
+                        onClick={() => setRegisterOpen((open) => !open)}
+                      >
+                        {registerOpen ? "收起登记" : "登记工具"}
+                      </button>
+                      {registerOpen ? (
+                        <>
+                          <label>
+                            名称
+                            <input
+                              aria-label="工具名称"
+                              value={toolName}
+                              onChange={(event) =>
+                                setToolName(event.target.value)
+                              }
+                              autoComplete="off"
+                              spellCheck={false}
+                            />
+                          </label>
+                          <label>
+                            说明
+                            <input
+                              aria-label="工具说明"
+                              value={toolDescription}
+                              onChange={(event) =>
+                                setToolDescription(event.target.value)
+                              }
+                            />
+                          </label>
+                          <label>
+                            操作
+                            <select
+                              aria-label="操作类型"
+                              value={toolOperation}
+                              onChange={(event) =>
+                                setToolOperation(
+                                  event.target.value as ToolOperation,
+                                )
+                              }
+                            >
+                              <option value="list">列目录</option>
+                              <option value="read">读资料</option>
+                              <option value="write">需审批的写入</option>
+                            </select>
+                          </label>
+                          <p className="tool-note">
+                            {parameterPreview(toolOperation)}
+                            {toolOperation === "write"
+                              ? "写入前需要人工审批。"
+                              : ""}
+                          </p>
+                          <button
+                            className="full primary"
+                            type="button"
+                            data-action="register-tool"
+                            disabled={
+                              busy ||
+                              !toolName.trim() ||
+                              !toolDescription.trim()
+                            }
+                            onClick={() => void registerTool()}
+                          >
+                            登记
+                          </button>
+                        </>
+                      ) : null}
+                    </div>
+                  ) : null}
                   {!connected ? (
                     <p className="tool-note">连接后可查看工具。</p>
                   ) : null}
@@ -918,6 +1045,14 @@ export function App() {
       </main>
     </div>
   );
+}
+
+function parameterPreview(operation: ToolOperation): string {
+  const parameters = DECLARATIVE_TOOL_PARAMETERS[operation];
+  if (parameters.length === 0) return "这个操作没有参数。";
+  return `参数 ${parameters
+    .map((item) => `${item.name}：${item.description}`)
+    .join("，")}。`;
 }
 
 function SettingsPanel({
