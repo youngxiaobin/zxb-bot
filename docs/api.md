@@ -25,6 +25,7 @@
 
 读取：
 
+- `GET /v1/tools`：当前设备令牌可见的只读工具目录。响应是 `{ tools: [...] }`，每一项有 `name`、`description`、`effect`（`read` 或 `write`）和 `requiresApproval`。内容来自运行时实际绑定给模型的工具，不是另一份名单。`GET /v1/tools?name=<工具名>` 返回一项；名字格式不对返回 400，格式正确但未绑定返回 404，并且不会把这个名字写进错误说明。这个接口不执行工具。
 - `GET /v1/snapshot`：当前设备可见的快照和水印游标。
 - `GET /v1/events?cursor=`：游标之后的可见事件。畸形 400，超前 409，过期 410，身份不符 403。
 - `GET /v1/health`：不含密钥。`providers.liveConfigured` 只是布尔值。

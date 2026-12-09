@@ -32,4 +32,5 @@ contextBridge.exposeInMainWorld("personalAgent", {
     });
   },
   forget: () => ipcRenderer.invoke("pa:forget"),
+  listTools: () => ipcRenderer.invoke("pa:listTools"),
 });

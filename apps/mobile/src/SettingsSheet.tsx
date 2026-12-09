@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Modal,
   Pressable,
@@ -8,10 +8,12 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { ToolCatalogSchema, type ToolCatalogEntry } from "@pa/contracts";
 import {
   connectWithPair,
   connectWithToken,
   disconnectGateway,
+  getClient,
   useProjection,
 } from "./agent";
 
@@ -38,7 +40,41 @@ export function SettingsSheet({
   const [pairing, setPairing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [catalog, setCatalog] = useState<ToolCatalogEntry[] | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const tokenTaken = useRef("");
+  const connected = projection.connection === "live";
+
+  useEffect(() => {
+    if (!open || !connected) {
+      setCatalog(null);
+      setCatalogError(null);
+      return;
+    }
+    let cancelled = false;
+    const current = getClient();
+    if (!current) {
+      setCatalogError("连接后可查看工具。");
+      return;
+    }
+    void current
+      .listTools()
+      .then((body) => {
+        if (cancelled) return;
+        setCatalog(ToolCatalogSchema.parse(body).tools);
+        setCatalogError(null);
+      })
+      .catch((cause: unknown) => {
+        if (cancelled) return;
+        setCatalog(null);
+        setCatalogError(
+          cause instanceof Error ? cause.message : "无法读取工具目录",
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, connected]);
 
   async function saveToken(): Promise<void> {
     const current = token;
@@ -168,6 +204,30 @@ export function SettingsSheet({
                 </Pressable>
               </>
             ) : null}
+            <Text style={styles.heading}>工具</Text>
+            <Text style={styles.muted}>
+              只读目录，来自当前网关绑定的工具。不能在这里执行或新增。
+            </Text>
+            {!connected ? (
+              <Text style={styles.muted}>连接后可查看工具。</Text>
+            ) : null}
+            {connected && !catalog && !catalogError ? (
+              <Text style={styles.muted}>正在读取工具目录。</Text>
+            ) : null}
+            {catalogError ? (
+              <Text style={styles.error}>{catalogError}</Text>
+            ) : null}
+            {catalog?.map((tool) => (
+              <View key={tool.name} style={styles.tool}>
+                <Text style={styles.toolName}>{tool.name}</Text>
+                <Text style={styles.toolBody}>{tool.description}</Text>
+                <Text style={styles.muted}>
+                  {tool.effect === "read" ? "只读" : "写入"}
+                  {" · "}
+                  {tool.requiresApproval ? "需要人工审批" : "不需要人工审批"}
+                </Text>
+              </View>
+            ))}
             <Text style={styles.muted}>
               令牌写入本机已有的安全存储，不会出现在界面日志里。回到前台时会重新加载快照。
             </Text>
@@ -216,4 +276,13 @@ const styles = StyleSheet.create({
   secondary: { backgroundColor: "#f2f2f4", borderRadius: 999, padding: 12 },
   center: { textAlign: "center" },
   error: { color: "#7a2e22" },
+  tool: {
+    borderWidth: 1,
+    borderColor: "#e6e6e8",
+    borderRadius: 12,
+    padding: 10,
+    gap: 4,
+  },
+  toolName: { fontWeight: "700", fontSize: 13 },
+  toolBody: { fontSize: 12, lineHeight: 18 },
 });

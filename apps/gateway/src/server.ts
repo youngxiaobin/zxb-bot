@@ -5,6 +5,7 @@ import {
 } from "node:http";
 import {
   PROTOCOL,
+  TOOL_NAME_PATTERN,
   CommandSchema,
   ErrorCodes,
   FaultNameSchema,
@@ -12,6 +13,8 @@ import {
   PongSchema,
   SnapshotSchema,
   SubscribeSchema,
+  ToolCatalogEntrySchema,
+  ToolCatalogSchema,
   WS_PROTOCOL,
   httpStatusForCode,
   isOwnerVisibleEvent,
@@ -24,7 +27,12 @@ import {
   isDomainError,
   signCursor,
 } from "@pa/persistence";
-import { AgentRuntime, redactValue } from "@pa/runtime";
+import {
+  AgentRuntime,
+  boundToolCatalog,
+  lookupBoundTool,
+  redactValue,
+} from "@pa/runtime";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import { z } from "zod";
 import { assertBindPolicy, healthBody, type GatewayConfig } from "./config.js";
@@ -225,6 +233,48 @@ export async function startGateway(
           message: "设备令牌无效、过期或已吊销。",
         },
       });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/v1/tools") {
+      const names = url.searchParams.getAll("name");
+      if (names.length > 1) {
+        sendJson(res, 400, {
+          error: {
+            code: ErrorCodes.MALFORMED,
+            message: "工具名不正确。",
+          },
+        });
+        return;
+      }
+      if (names.length === 0) {
+        sendJson(
+          res,
+          200,
+          ToolCatalogSchema.parse({ tools: boundToolCatalog() }),
+        );
+        return;
+      }
+      const name = names[0] ?? "";
+      if (!TOOL_NAME_PATTERN.test(name)) {
+        sendJson(res, 400, {
+          error: {
+            code: ErrorCodes.MALFORMED,
+            message: "工具名不正确。",
+          },
+        });
+        return;
+      }
+      const entry = lookupBoundTool(name);
+      if (!entry) {
+        sendJson(res, 404, {
+          error: {
+            code: ErrorCodes.NOT_FOUND,
+            message: "没有这个工具。",
+          },
+        });
+        return;
+      }
+      sendJson(res, 200, ToolCatalogEntrySchema.parse(entry));
       return;
     }
     if (req.method === "GET" && url.pathname === "/v1/snapshot") {

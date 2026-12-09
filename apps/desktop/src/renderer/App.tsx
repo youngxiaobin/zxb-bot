@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { ToolCatalogSchema, type ToolCatalogEntry } from "@pa/contracts";
 import type { MarkdownSpan, Projection } from "@pa/sdk";
 import {
   emptyProjection,
@@ -67,6 +68,8 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pairingOpen, setPairingOpen] = useState(false);
+  const [catalog, setCatalog] = useState<ToolCatalogEntry[] | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -133,6 +136,37 @@ export function App() {
       stop();
     };
   }, []);
+
+  useEffect(() => {
+    if (!connected) {
+      setCatalog(null);
+      setCatalogError(null);
+      return;
+    }
+    if (!settingsOpen) return;
+    let cancelled = false;
+    const pending = bridge ? bridge.listTools() : browser?.listTools();
+    if (!pending) {
+      setCatalogError("连接后可查看工具。");
+      return;
+    }
+    void pending
+      .then((body) => {
+        if (cancelled) return;
+        setCatalog(ToolCatalogSchema.parse(body).tools);
+        setCatalogError(null);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        setCatalog(null);
+        setCatalogError(
+          error instanceof Error ? error.message : "无法读取工具目录",
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsOpen, connected, browser]);
 
   async function connectPair() {
     const url = readUrl();
@@ -613,6 +647,36 @@ export function App() {
                     </>
                   ) : null}
                 </div>
+                <section className="tool-catalog" data-action="tool-catalog">
+                  <h2>工具</h2>
+                  <p className="tool-note">
+                    只读目录，来自当前网关绑定的工具。不能在这里执行或新增。
+                  </p>
+                  {!connected ? (
+                    <p className="tool-note">连接后可查看工具。</p>
+                  ) : null}
+                  {connected && !catalog && !catalogError ? (
+                    <p className="tool-note">正在读取工具目录。</p>
+                  ) : null}
+                  {catalogError ? (
+                    <div className="alert" role="alert">
+                      {catalogError}
+                    </div>
+                  ) : null}
+                  {catalog?.map((tool) => (
+                    <article key={tool.name} className="tool-item">
+                      <strong>{tool.name}</strong>
+                      <p>{tool.description}</p>
+                      <span>
+                        {tool.effect === "read" ? "只读" : "写入"}
+                        {" · "}
+                        {tool.requiresApproval
+                          ? "需要人工审批"
+                          : "不需要人工审批"}
+                      </span>
+                    </article>
+                  ))}
+                </section>
                 <p className="muted">
                   {bridge
                     ? "正式窗口沿用已有的安全存储保存令牌，不会写进页面。"

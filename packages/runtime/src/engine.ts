@@ -3,6 +3,7 @@ import path from "node:path";
 import { type BaseMessageLike, ToolMessage } from "@langchain/core/messages";
 import { Command, interrupt } from "@langchain/langgraph";
 import {
+  TOOL_DELEGATE,
   TOOL_LIST,
   TOOL_LIST_VERSION,
   TOOL_READ,
@@ -13,6 +14,7 @@ import {
   type EphemeralPreview,
 } from "@pa/contracts";
 import { sha256Json, type AppStore } from "@pa/persistence";
+import { lookupBoundTool } from "./catalog.js";
 import { FaultController } from "./faults.js";
 import { compileRunGraph } from "./graph.js";
 import {
@@ -244,7 +246,7 @@ export class AgentRuntime {
     this.preview(runId, draft);
     this.store.patchRun(runId, { output_draft: draft });
     const begun = this.store.beginTool({
-      logicalKey: "write_demo_note",
+      logicalKey: TOOL_WRITE,
       runId,
       rootRunId: runId,
       userId: String(run.user_id),
@@ -285,8 +287,7 @@ export class AgentRuntime {
     const messages: BaseMessageLike[] = [
       {
         role: "system",
-        content:
-          "你是 Personal Agent 的协调者。只能使用提供的工具。两名专员只读且不能再委托。写入必须调用 write_demo_note，运行时会先请求人工批准。不要声称自己是其他产品。",
+        content: `你是 Personal Agent 的协调者。只能使用提供的工具。两名专员只读且不能再委托。写入必须调用 ${TOOL_WRITE}，运行时会先请求人工批准。不要声称自己是其他产品。`,
       },
       { role: "user", content: String(user?.content ?? "") },
     ];
@@ -326,14 +327,16 @@ export class AgentRuntime {
       for (const call of decision.toolCalls) {
         if (TERMINAL.has(String(this.mustRun(runId).status))) return;
         let result: unknown;
-        if (call.name === "delegate_specialists") {
+        if (!lookupBoundTool(call.name)) {
+          result = { error: "工具不受支持。" };
+        } else if (call.name === TOOL_DELEGATE) {
           await this.runSpecialists(run);
           result = { summary: this.compose(runId) };
-        } else if (call.name === "write_demo_note") {
+        } else if (call.name === TOOL_WRITE) {
           const body = String(call.args.body ?? decision.text ?? "");
           const title = String(call.args.title ?? "个人助理摘要");
           const begun = this.store.beginTool({
-            logicalKey: "write_demo_note",
+            logicalKey: TOOL_WRITE,
             runId,
             rootRunId: runId,
             userId: String(run.user_id),
@@ -1133,10 +1136,8 @@ export class AgentRuntime {
 
   private writeTool(runId: string): SqlRow | null {
     const rows = this.store.db
-      .prepare(
-        "SELECT * FROM tool_calls WHERE root_run_id=? AND logical_key='write_demo_note'",
-      )
-      .get(runId) as SqlRow | undefined;
+      .prepare("SELECT * FROM tool_calls WHERE root_run_id=? AND logical_key=?")
+      .get(runId, TOOL_WRITE) as SqlRow | undefined;
     return rows ?? null;
   }
 
