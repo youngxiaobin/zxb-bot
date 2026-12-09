@@ -17,3 +17,4 @@ export { parseMarkdown, markdownToPlain } from "./markdown.js";
 export type { MarkdownBlock, MarkdownSpan } from "./markdown.js";
 export { applyEvent, applySnapshot } from "./reduce.js";
 export { validateGatewayUrl } from "./url.js";
+export type { ToolCatalog, ToolCatalogEntry } from "@pa/contracts";

@@ -14,6 +14,7 @@ interface PersonalAgentBridge {
   }): Promise<void>;
   adopt(input: { baseUrl: string; token: string }): Promise<void>;
   forget(): Promise<void>;
+  listTools(): Promise<import("@pa/contracts").ToolCatalog>;
 }
 
 interface Window {

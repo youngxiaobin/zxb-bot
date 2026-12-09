@@ -1,4 +1,5 @@
 import {
+  TOOL_NAME_PATTERN,
   CommandSchema,
   ErrorCodes,
   PROTOCOL,
@@ -6,12 +7,16 @@ import {
   type ClientFrame,
   type Command,
   type CommandReceipt,
+  type ToolCatalog,
+  type ToolCatalogEntry,
   ClientFrameSchema,
   CommandReceiptSchema,
   DurableEventSchema,
   HelloSchema,
   SnapshotSchema,
   SubscribeSchema,
+  ToolCatalogEntrySchema,
+  ToolCatalogSchema,
 } from "@pa/contracts";
 import { emptyProjection, type Projection } from "./projection.js";
 import {
@@ -373,6 +378,21 @@ export class PersonalAgentClient {
     return this.send(command("run.cancel", idempotencyKey, { runId }));
   }
 
+  async listTools(): Promise<ToolCatalog> {
+    return ToolCatalogSchema.parse(await this.requestOk("/v1/tools"));
+  }
+
+  async getTool(name: string): Promise<ToolCatalogEntry> {
+    if (!TOOL_NAME_PATTERN.test(name)) {
+      throw Object.assign(new Error("工具名不正确。"), {
+        code: ErrorCodes.MALFORMED,
+      });
+    }
+    return ToolCatalogEntrySchema.parse(
+      await this.requestOk(`/v1/tools?name=${encodeURIComponent(name)}`),
+    );
+  }
+
   async waitFor(
     predicate: (projection: Projection) => boolean,
     timeoutMs = 8000,
@@ -401,6 +421,42 @@ export class PersonalAgentClient {
       },
       body,
     });
+  }
+
+  private async requestOk(pathname: string): Promise<unknown> {
+    const creds = await this.options.credentials.load();
+    if (!creds?.token) {
+      throw Object.assign(new Error("尚未配对"), {
+        code: ErrorCodes.UNAUTHORIZED,
+      });
+    }
+    const transport = this.options.transport ?? fetchTransport;
+    let response: { status: number; body: string };
+    try {
+      response = await transport.request({
+        url: `${this.getBaseUrl()}${pathname}`,
+        method: "GET",
+        headers: { authorization: `Bearer ${creds.token}` },
+      });
+    } catch {
+      throw new Error("无法连接 Gateway。");
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(response.body);
+    } catch {
+      throw new Error("网关返回了无效的响应。");
+    }
+    if (response.status >= 400) {
+      const record = parsed as {
+        error?: { code?: string; message?: string };
+      };
+      throw Object.assign(new Error(record.error?.message ?? "请求失败"), {
+        code: record.error?.code ?? ErrorCodes.MALFORMED,
+        status: response.status,
+      });
+    }
+    return parsed;
   }
 
   private async request(pathname: string): Promise<unknown> {

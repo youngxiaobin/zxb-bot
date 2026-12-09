@@ -97,6 +97,7 @@ function createWindow(): void {
 
 app.whenReady().then(() => {
   ipcMain.handle("pa:getSnapshot", () => active.getSnapshot());
+  ipcMain.handle("pa:listTools", () => active.listTools());
   ipcMain.handle("pa:command", async (_event, input: unknown) => {
     const record = input as { idempotencyKey?: string } | null;
     const idempotencyKey = record?.idempotencyKey ?? randomUUID();

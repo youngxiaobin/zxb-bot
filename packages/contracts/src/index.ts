@@ -13,9 +13,28 @@ export const DEFAULT_TOOL_BUDGET = 30 as const;
 export const TOOL_LIST = "list_fixtures" as const;
 export const TOOL_READ = "read_fixture" as const;
 export const TOOL_WRITE = "write_demo_note" as const;
+export const TOOL_DELEGATE = "delegate_specialists" as const;
 export const TOOL_LIST_VERSION = "list-fixtures.v1" as const;
 export const TOOL_READ_VERSION = "read-fixture.v1" as const;
 export const TOOL_WRITE_VERSION = "write-demo-note.v1" as const;
+export const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
+
+export const ToolCatalogEntrySchema = z
+  .object({
+    name: z.string().regex(TOOL_NAME_PATTERN),
+    description: z.string().min(1).max(400),
+    effect: z.enum(["read", "write"]),
+    requiresApproval: z.boolean(),
+  })
+  .strict();
+export type ToolCatalogEntry = z.infer<typeof ToolCatalogEntrySchema>;
+
+export const ToolCatalogSchema = z
+  .object({
+    tools: z.array(ToolCatalogEntrySchema).min(1).max(32),
+  })
+  .strict();
+export type ToolCatalog = z.infer<typeof ToolCatalogSchema>;
 
 export const ErrorCodes = {
   MALFORMED: "MALFORMED",
